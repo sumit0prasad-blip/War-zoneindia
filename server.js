@@ -1,3 +1,4 @@
+
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -12,57 +13,80 @@ import { FriendsService } from './friends.js';
 import { PartyManager } from './party.js';
 import { Matchmaker } from './matchmaking.js';
 import { registerHandlers } from './handlers.js';
-import { GAME } from '../shared/config.js';
+
+const GAME = {
+  NAME: 'WARZONE INDIA',
+  VERSION: '0.1.2'
+};
 
 const db = new Database(CFG.dataDir);
+
 db.purgeExpiredSessions();
-setInterval(() => db.purgeExpiredSessions(), 3_600_000).unref();
+
+setInterval(() => {
+  db.purgeExpiredSessions();
+}, 3600000).unref();
 
 const app = express();
+
 app.disable('x-powered-by');
-app.set('trust proxy', 1); // Render terminates TLS in front of the app
+app.set('trust proxy', 1);
 
 const server = http.createServer(app);
+
 const io = new SocketServer(server, {
-  // WebSocket first, long-polling as a fallback. Works behind Render's proxy.
   transports: ['websocket', 'polling'],
-  pingInterval: 10_000,
-  pingTimeout: 15_000,
+  pingInterval: 10000,
+  pingTimeout: 15000,
   maxHttpBufferSize: 64 * 1024,
-  cors: CFG.clientOrigin ? { origin: CFG.clientOrigin, credentials: false } : undefined,
+  cors: CFG.clientOrigin
+    ? { origin: CFG.clientOrigin, credentials: false }
+    : undefined
 });
 
 const players = new PlayerManager(io, db);
 
 let matchmaker;
 let parties;
+
 const statusOf = (userId) => {
   if (!players.isOnline(userId)) return 'offline';
   if (matchmaker?.isQueued(userId)) return 'queue';
   if (parties?.get(userId)) return 'party';
   return 'online';
 };
+
 const friends = new FriendsService(db, players, statusOf);
 
 parties = new PartyManager(players, {
   isQueued: (uid) => matchmaker.isQueued(uid),
   onLeaveQueue: (uid) => matchmaker.leave(uid, 'party-changed'),
-  onChange: (uids) => uids.forEach((u) => friends.notifyFriendsOf(u)),
+  onChange: (uids) => {
+    uids.forEach((uid) => friends.notifyFriendsOf(uid));
+  }
 });
 
 matchmaker = new Matchmaker({
   players,
   parties,
   cfg: CFG,
+
   onMatchReady: (match) => {
-    // Phase 4 replaces this with GameRoom creation. For now we log the formed match.
-    console.log(`[match] ${match.id} ${match.mode}/${match.env}: ${match.players.length} real + ${match.botCount} bots`);
-    match.players.forEach((p) => friends.notifyFriendsOf(p.userId));
-  },
+    console.log(
+      `[match] ${match.id} ${match.mode}/${match.env}: ` +
+      `${match.players.length} real + ${match.botCount} bots`
+    );
+
+    match.players.forEach((player) => {
+      friends.notifyFriendsOf(player.userId);
+    });
+  }
 });
+
 matchmaker.start();
 
-// ---------- HTTP ----------
+// HTTP middleware
+
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -70,78 +94,198 @@ app.use((req, res, next) => {
 });
 
 app.get('/healthz', (req, res) => {
-  res.json({ ok: true, game: GAME.NAME, version: GAME.VERSION, online: players.onlineCount, queued: matchmaker.queuedPlayers });
+  res.json({
+    ok: true,
+    game: GAME.NAME,
+    version: GAME.VERSION,
+    online: players.onlineCount,
+    queued: matchmaker.queuedPlayers
+  });
 });
 
 app.use('/api/auth', createAuthRouter(express, db));
-app.use('/api', (req, res) => res.status(404).json({ ok: false, error: 'Not found' }));
 
-const clientDir = path.join(CFG.root, 'client');
-const sharedDir = path.join(CFG.root, 'shared');
-const threeDir = path.join(CFG.root, 'node_modules', 'three');
-if (!fs.existsSync(path.join(threeDir, 'build', 'three.module.js'))) {
-  console.warn('[warn] three.js not found in node_modules. Run "npm install" or the 3D lobby will not load.');
-}
-const staticOpts = { maxAge: CFG.isProd ? '1h' : 0, etag: true };
-app.use('/shared', express.static(sharedDir, staticOpts));
-app.use('/vendor/three', express.static(threeDir, { maxAge: CFG.isProd ? '7d' : 0 }));
-app.use(express.static(clientDir, staticOpts));
-app.get('*', (req, res) => res.sendFile(path.join(clientDir, 'index.html')));
-
-// ---------- Sockets ----------
-io.use((socket, next) => {
-  const user = authenticateToken(db, socket.handshake.auth?.token);
-  if (!user) return next(new Error('AUTH_REQUIRED'));
-  socket.data.userId = user.id;
-  return next();
+app.use('/api', (req, res) => {
+  res.status(404).json({
+    ok: false,
+    error: 'Not found'
+  });
 });
 
-// Per-socket token bucket: protects against event flooding.
+// Frontend files are currently in repository root.
+
+const clientDir = CFG.root;
+const sharedDir = path.join(CFG.root, 'shared');
+const threeDir = path.join(CFG.root, 'node_modules', 'three');
+
+if (!fs.existsSync(path.join(threeDir, 'build', 'three.module.js'))) {
+  console.warn('[warn] Three.js module not found.');
+}
+
+const staticOpts = {
+  maxAge: CFG.isProd ? '1h' : 0,
+  etag: true
+};
+
+// Do not expose backend files through static hosting.
+const privateFiles = new Set([
+  'server.js',
+  'config.js',
+  'database.js',
+  'authentication.js',
+  'playerManager.js',
+  'friends.js',
+  'party.js',
+  'matchmaking.js',
+  'handlers.js',
+  'package.json',
+  'package-lock.json',
+  'render.yaml'
+]);
+
+app.use((req, res, next) => {
+  const filename = path.basename(decodeURIComponent(req.path));
+
+  if (privateFiles.has(filename)) {
+    return res.sendStatus(404);
+  }
+
+  next();
+});
+
+if (fs.existsSync(sharedDir)) {
+  app.use('/shared', express.static(sharedDir, staticOpts));
+}
+
+app.use(
+  '/vendor/three',
+  express.static(threeDir, {
+    maxAge: CFG.isProd ? '7d' : 0
+  })
+);
+
+app.use(express.static(clientDir, {
+  ...staticOpts,
+  index: 'index.html'
+}));
+
+app.get('*', (req, res) => {
+  res.sendFile(path.join(clientDir, 'index.html'));
+});
+
+// Socket authentication
+
+io.use((socket, next) => {
+  const user = authenticateToken(
+    db,
+    socket.handshake.auth?.token
+  );
+
+  if (!user) {
+    return next(new Error('AUTH_REQUIRED'));
+  }
+
+  socket.data.userId = user.id;
+  next();
+});
+
+// Rate limiting
+
 io.use((socket, next) => {
   let tokens = 40;
   let last = Date.now();
-  socket.use((packet, nxt) => {
+
+  socket.use((packet, callback) => {
     const now = Date.now();
-    tokens = Math.min(40, tokens + ((now - last) / 1000) * 15);
+
+    tokens = Math.min(
+      40,
+      tokens + ((now - last) / 1000) * 15
+    );
+
     last = now;
-    if (tokens < 1) return nxt(new Error('RATE_LIMITED'));
+
+    if (tokens < 1) {
+      return callback(new Error('RATE_LIMITED'));
+    }
+
     tokens -= 1;
-    return nxt();
+    callback();
   });
+
   next();
 });
+
+// Multiplayer connections
 
 io.on('connection', (socket) => {
   const userId = socket.data.userId;
   const row = db.getUserById(userId);
-  if (!row) { socket.disconnect(true); return; }
+
+  if (!row) {
+    socket.disconnect(true);
+    return;
+  }
 
   players.attach(socket, row);
-  registerHandlers(io, socket, { db, players, parties, friends, matchmaker });
+
+  registerHandlers(io, socket, {
+    db,
+    players,
+    parties,
+    friends,
+    matchmaker
+  });
+
   friends.notifyFriendsOf(userId);
 
   socket.on('disconnect', () => {
     const wasActive = players.detach(socket);
+
     if (!wasActive) return;
+
     matchmaker.leave(userId, 'disconnected');
     parties.onDisconnect(userId);
     friends.notifyFriendsOf(userId);
   });
 });
 
-server.listen(CFG.port, () => {
-  console.log(`${GAME.NAME} v${GAME.VERSION} listening on :${CFG.port} (${CFG.nodeEnv})`);
-  console.log(`[config] data=${CFG.dataDir} target=${CFG.targetPlayers} minReal=${CFG.minRealPlayers} wait=${CFG.maxWaitSec}s bots=${CFG.botsEnabled}`);
+// Start server
+
+server.listen(CFG.port, '0.0.0.0', () => {
+  console.log(
+    `${GAME.NAME} v${GAME.VERSION} listening on :${CFG.port}`
+  );
+
+  console.log(
+    `[config] data=${CFG.dataDir} ` +
+    `target=${CFG.targetPlayers} ` +
+    `minReal=${CFG.minRealPlayers} ` +
+    `wait=${CFG.maxWaitSec}s ` +
+    `bots=${CFG.botsEnabled}`
+  );
 });
 
+// Graceful shutdown
+
 function shutdown(signal) {
-  console.log(`[server] ${signal} received, shutting down`);
+  console.log(`[server] ${signal} received`);
+
   matchmaker.stop();
+
   io.close(() => {
-    server.close(() => { db.close(); process.exit(0); });
+    server.close(() => {
+      db.close();
+      process.exit(0);
+    });
   });
+
   setTimeout(() => process.exit(0), 5000).unref();
 }
+
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
-process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
+
+process.on('unhandledRejection', (error) => {
+  console.error('[unhandledRejection]', error);
+});
