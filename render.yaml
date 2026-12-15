@@ -1,0 +1,26 @@
+# Render Blueprint. The persistent disk keeps accounts across deploys (disks need a paid instance type).
+services:
+  - type: web
+    name: warzone-india
+    runtime: node
+    plan: starter
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 22.13.0
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /var/data
+      - key: BOTS_ENABLED
+        value: "true"
+      - key: MATCH_MAX_WAIT_SEC
+        value: "25"
+      - key: MIN_REAL_PLAYERS
+        value: "1"
+    disk:
+      name: warzone-data
+      mountPath: /var/data
+      sizeGB: 1

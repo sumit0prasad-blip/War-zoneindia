@@ -1,0 +1,22 @@
+{
+  "name": "warzone-india",
+  "version": "0.1.1",
+  "private": true,
+  "description": "WARZONE INDIA - mobile-first 3D online multiplayer battle royale (Three.js + Socket.IO)",
+  "type": "module",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js",
+    "dev": "node --watch server/server.js",
+    "test": "node tests/phase1.test.js",
+    "prestart": "node scripts/check-structure.js"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1",
+    "three": "^0.170.0"
+  }
+}
