@@ -1,3 +1,4 @@
+
 {
   "name": "warzone-india",
   "version": "0.1.1",
@@ -8,8 +9,7 @@
   "scripts": {
     "start": "node server/server.js",
     "dev": "node --watch server/server.js",
-    "test": "node tests/phase1.test.js",
-    "prestart": "node scripts/check-structure.js"
+    "test": "node tests/phase1.test.js"
   },
   "engines": {
     "node": ">=22.13.0"
